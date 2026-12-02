@@ -614,6 +614,8 @@
       const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
       const [dailyCatFilter, setDailyCatFilter] = useState('Supermarket');
       const [dailyMonthFilter, setDailyMonthFilter] = useState('12/2026');
+      const [dailyCumulative, setDailyCumulative] = useState(false);
+      const [dashboardMonths, setDashboardMonths] = useState({});
       const [widgetOrder, setWidgetOrder] = useState(() => {
         try {
           const s = localStorage.getItem('family_dashboard_order_v1');
@@ -1994,12 +1996,12 @@
 
       const beneficiaryBreakdown = useMemo(() => {
         const counts = {};
-        const displayBeneficiaries = BENEFICIARY_OPTIONS.filter(b => b !== 'Κορίτσια');
+        const displayBeneficiaries = BENEFICIARY_OPTIONS.filter(b => !b.toLowerCase().includes('κοριτσ'));
         displayBeneficiaries.forEach(b => counts[b] = 0);
 
         currentMonthReceipts.forEach(r => {
           const ben = r.beneficiary || 'Όλη η Οικογένεια';
-          if (ben === 'Κορίτσια' || ben.toLowerCase().includes('κοριτσ')) {
+          if (ben.toLowerCase().includes('κοριτσ')) {
             counts['Αγγελική'] = (counts['Αγγελική'] || 0) + (r.total * 0.5);
             counts['Χριστίνα'] = (counts['Χριστίνα'] || 0) + (r.total * 0.5);
           } else if (counts[ben] !== undefined) {
@@ -2019,7 +2021,13 @@
         return list.sort((a, b) => b.total - a.total);
       }, [currentMonthReceipts, currentMonthTotal]);
 
-      // Daily Category Trend Data (Requirement 5)
+      const getDashMonth = (key) => {
+        const m = dashboardMonths[key];
+        if (m && m !== 'GLOBAL') return m;
+        return selectedMonth === 'ALL' ? currentMonthKey : selectedMonth;
+      };
+
+      // Daily Category Trend Data (Requirement 5 + Cumulative toggle)
       const dailyCategoryChartData = useMemo(() => {
         const [mm, yyyy] = dailyMonthFilter.split('/').map(Number);
         const daysInM = (mm && yyyy) ? new Date(yyyy, mm, 0).getDate() : 30;
@@ -2035,26 +2043,36 @@
         });
 
         const total = dailySums.reduce((a, b) => a + b, 0);
+        let plotData = dailySums;
+        if (dailyCumulative) {
+          let running = 0;
+          plotData = dailySums.map(v => { running += v; return running; });
+        }
+
         return {
           total,
           chartData: {
             labels: dailySums.map((_, i) => String(i + 1)),
             datasets: [{
-              label: `${CATEGORIES.find(c => c.id === dailyCatFilter)?.label.split('/')[0] || dailyCatFilter} (€)`,
-              data: dailySums.map(v => Math.round(v)),
-              backgroundColor: '#6366f1',
+              label: `${CATEGORIES.find(c => c.id === dailyCatFilter)?.label.split('/')[0] || dailyCatFilter}${dailyCumulative ? ' (Αθροιστικά)' : ''} (€)`,
+              data: plotData.map(v => Math.round(v)),
+              backgroundColor: dailyCumulative ? '#10b981' : '#6366f1',
               borderRadius: 4
             }]
           }
         };
-      }, [activeReceipts, dailyCatFilter, dailyMonthFilter]);
+      }, [activeReceipts, dailyCatFilter, dailyMonthFilter, dailyCumulative]);
 
-      // MTD Current Month vs Previous Month Comparison (Requirement 6)
+      // MTD Selected Month vs Previous Month Comparison (Requirement 1 & 6)
       const mtdComparisonStats = useMemo(() => {
+        const targetM = getDashMonth('mtdComparison');
+        const [mm, yyyy] = targetM.split('/').map(Number);
         const now = new Date();
-        const curDay = now.getDate();
-        const curM = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
-        const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const isCurrentCalMonth = targetM === currentMonthKey;
+        const daysInTarget = (mm && yyyy) ? new Date(yyyy, mm, 0).getDate() : 30;
+        const curDay = isCurrentCalMonth ? now.getDate() : daysInTarget;
+
+        const prevDate = new Date(yyyy || now.getFullYear(), (mm ? mm - 1 : now.getMonth()) - 1, 1);
         const prevM = `${String(prevDate.getMonth() + 1).padStart(2, '0')}/${prevDate.getFullYear()}`;
 
         let curMtd = 0;
@@ -2064,7 +2082,7 @@
         activeReceipts.forEach(r => {
           const p = parseSmartDate(r.date);
           const mStr = `${String(p.month).padStart(2, '0')}/${p.year}`;
-          if (mStr === curM && p.day <= curDay) curMtd += r.total;
+          if (mStr === targetM && p.day <= curDay) curMtd += r.total;
           if (mStr === prevM) {
             prevFull += r.total;
             if (p.day <= curDay) prevMtd += r.total;
@@ -2075,7 +2093,7 @@
         const diffPct = prevMtd > 0 ? (diff / prevMtd) * 100 : 0;
 
         return {
-          curM,
+          curM: targetM,
           prevM,
           curDay,
           curMtd,
@@ -2084,7 +2102,7 @@
           diff,
           diffPct,
           chartData: {
-            labels: [`${prevM.slice(0, 2)}/${prevM.slice(-2)} (MTD 1-${curDay})`, `${curM.slice(0, 2)}/${curM.slice(-2)} (MTD 1-${curDay})`],
+            labels: [`${prevM.slice(0, 2)}/${prevM.slice(-2)} (1-${curDay})`, `${targetM.slice(0, 2)}/${targetM.slice(-2)} (1-${curDay})`],
             datasets: [{
               label: 'Έξοδα MTD (€)',
               data: [Math.round(prevMtd), Math.round(curMtd)],
@@ -2093,15 +2111,18 @@
             }]
           }
         };
-      }, [activeReceipts]);
+      }, [activeReceipts, dashboardMonths, selectedMonth, currentMonthKey]);
 
-      // Supermarket MTD vs Previous Month & 800€ Target (Requirement 8)
+      // Supermarket MTD vs Previous Month & 800€ Target (Requirement 1 & 8)
       const supermarketMtdStats = useMemo(() => {
+        const targetM = getDashMonth('supermarketMtd');
+        const [mm, yyyy] = targetM.split('/').map(Number);
         const now = new Date();
-        const curDay = now.getDate();
-        const daysInCurMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-        const curM = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
-        const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const isCurrentCalMonth = targetM === currentMonthKey;
+        const daysInCurMonth = (mm && yyyy) ? new Date(yyyy, mm, 0).getDate() : 30;
+        const curDay = isCurrentCalMonth ? now.getDate() : daysInCurMonth;
+
+        const prevDate = new Date(yyyy || now.getFullYear(), (mm ? mm - 1 : now.getMonth()) - 1, 1);
         const prevM = `${String(prevDate.getMonth() + 1).padStart(2, '0')}/${prevDate.getFullYear()}`;
         const TARGET = 800;
         const mtdTarget = TARGET * (curDay / daysInCurMonth);
@@ -2114,7 +2135,7 @@
           if (r.category !== 'Supermarket') return;
           const p = parseSmartDate(r.date);
           const mStr = `${String(p.month).padStart(2, '0')}/${p.year}`;
-          if (mStr === curM && p.day <= curDay) curMtd += r.total;
+          if (mStr === targetM && p.day <= curDay) curMtd += r.total;
           if (mStr === prevM) {
             prevFull += r.total;
             if (p.day <= curDay) prevMtd += r.total;
@@ -2122,7 +2143,7 @@
         });
 
         return {
-          curM,
+          curM: targetM,
           prevM,
           curDay,
           target: TARGET,
@@ -2133,7 +2154,7 @@
           remaining: TARGET - curMtd,
           pctOfTarget: (curMtd / TARGET) * 100,
           chartData: {
-            labels: [`Προηγ. MTD (${formatMoney(prevMtd)})`, `Τρέχων MTD (${formatMoney(curMtd)})`, `Στόχος Μήνα (${formatMoney(TARGET)})`],
+            labels: [`Προηγ. MTD (${formatMoney(prevMtd)})`, `Επιλεγμ. MTD (${formatMoney(curMtd)})`, `Στόχος Μήνα (${formatMoney(TARGET)})`],
             datasets: [{
               label: 'Υπεραγορά (€)',
               data: [Math.round(prevMtd), Math.round(curMtd), TARGET],
@@ -2142,7 +2163,7 @@
             }]
           }
         };
-      }, [activeReceipts]);
+      }, [activeReceipts, dashboardMonths, selectedMonth, currentMonthKey]);
 
       const memberBreakdown = useMemo(() => {
         return members.map((m) => {
@@ -3076,8 +3097,19 @@
                         <p className="text-xs text-slate-400">Σύγκριση ημερών 1-{supermarketMtdStats.curDay} ({supermarketMtdStats.curM.slice(0,2)}/{supermarketMtdStats.curM.slice(-2)} vs {supermarketMtdStats.prevM.slice(0,2)}/{supermarketMtdStats.prevM.slice(-2)})</p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={dashboardMonths.supermarketMtd || 'GLOBAL'}
+                          onChange={(e) => setDashboardMonths(prev => ({ ...prev, supermarketMtd: e.target.value }))}
+                          className="px-2 py-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 outline-none"
+                          title="Επιλογή Μήνα"
+                        >
+                          <option value="GLOBAL">📅 Τρέχων ({selectedMonth === 'ALL' ? `${currentMonthKey.slice(0,2)}/${currentMonthKey.slice(-2)}` : `${selectedMonth.slice(0,2)}/${selectedMonth.slice(-2)}`})</option>
+                          {availableMonths.map(m => (
+                            <option key={m} value={m}>{`${m.slice(0, 2)}/${m.slice(-2)}`}</option>
+                          ))}
+                        </select>
                         <span className="text-xs px-2.5 py-1 bg-emerald-50 text-emerald-800 rounded-xl font-bold border border-emerald-200">
-                          Τρέχων MTD: {formatMoney(supermarketMtdStats.curMtd)}
+                          MTD: {formatMoney(supermarketMtdStats.curMtd)}
                         </span>
                         <span className="text-xs px-2.5 py-1 bg-slate-100 text-slate-700 rounded-xl font-bold">
                           Προηγ. MTD: {formatMoney(supermarketMtdStats.prevMtd)}
@@ -3123,6 +3155,17 @@
                         <p className="text-xs text-slate-400">Συνολικά έξοδα από 1 έως {mtdComparisonStats.curDay} του μήνα</p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={dashboardMonths.mtdComparison || 'GLOBAL'}
+                          onChange={(e) => setDashboardMonths(prev => ({ ...prev, mtdComparison: e.target.value }))}
+                          className="px-2 py-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 outline-none"
+                          title="Επιλογή Μήνα"
+                        >
+                          <option value="GLOBAL">📅 Τρέχων ({selectedMonth === 'ALL' ? `${currentMonthKey.slice(0,2)}/${currentMonthKey.slice(-2)}` : `${selectedMonth.slice(0,2)}/${selectedMonth.slice(-2)}`})</option>
+                          {availableMonths.map(m => (
+                            <option key={m} value={m}>{`${m.slice(0, 2)}/${m.slice(-2)}`}</option>
+                          ))}
+                        </select>
                         <span className="text-xs px-2.5 py-1 bg-slate-100 text-slate-700 rounded-xl font-bold">
                           Προηγ. MTD: {formatMoney(mtdComparisonStats.prevMtd)}
                         </span>
@@ -3168,6 +3211,13 @@
                             <option key={m} value={m}>{`${m.slice(0, 2)}/${m.slice(-2)}`}</option>
                           ))}
                         </select>
+                        <button
+                          type="button"
+                          onClick={() => setDailyCumulative(prev => !prev)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${dailyCumulative ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'}`}
+                        >
+                          {dailyCumulative ? '📈 Αθροιστικά: ΝΑΙ' : '📊 Αθροιστικά: ΟΧΙ'}
+                        </button>
                         <span className="text-xs px-2.5 py-1 bg-indigo-50 text-indigo-700 rounded-xl font-bold">
                           Σύνολο: {formatMoney(dailyCategoryChartData.total)}
                         </span>
